@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="utf-8">
+		<title>DoF Blurring based on Circle of Confusion</title>
+		<style>
+			body { margin: 0; }
+		</style>
+	</head>
+	<body>
+		<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+        <!-- <script src="https://cdnjs.cloudflare.com/ajax/libs/stats.js/7/Stats.min.js"></script> -->
+        <script src="//mrdoob.github.io/stats.js/build/stats.min.js"></script>
+        <!-- <script type="module" src="./static/jsm/controls/OrbitControls.js"></script> -->
+		<script type="module">
+
+            // import Stats from './static/jsm/libs/stats.module.js';
+			import { GUI } from './static/jsm/libs/dat.gui.module.js';
+            // import { EffectComposer } from './static/js/postprocessing/EffectComposer.js';
+            // import { RenderPass } from './static/js/postprocessing/RenderPass.js';
+            // import { ShaderPass } from './static/js/postprocessing/ShaderPass.js';
+
+
+            import { CoCBlurShader, CoCDepthShader, CoCSignCoCShader } from './static/jsm/shaders/SWAPBlurShader.js';
+            import { OrbitControls } from "./static/jsm/controls/OrbitControls.js";
+			// Our Javascript will go here.
+
+            let scene;
+            let camera;
+            let renderer;
+            let stats;
+            let gui;
+            let effectController;
+            let controls;
+
+			const planes = [];
+			const leaves = 100;
+            
+            
+            var postprocessing = { enabled: true};
+
+            function init(){
+                scene = new THREE.Scene();
+                camera = new THREE.PerspectiveCamera( 75, window.innerWidth / window.innerHeight, 0.1, 1000 );
+
+                renderer = new THREE.WebGLRenderer();
+				renderer.setPixelRatio( window.devicePixelRatio );
+                renderer.setSize( window.innerWidth, window.innerHeight );
+                renderer.autoClear = false;
+                document.body.appendChild( renderer.domElement );
+
+                // const geometry = new THREE.BoxGeometry();
+                // const material = new THREE.MeshBasicMaterial( { color: 0x00ff00 } );
+                // const cube = new THREE.Mesh( geometry, material );
+                // scene.add( cube );
+
+                // camera.position.z = 5;
+				camera.position.y = 150;
+				camera.position.z = 450;
+
+                controls = new OrbitControls( camera, renderer.domElement );
+
+                //controls.update() must be called after any manual changes to the camera's transform
+                // camera.position.set( 0, 20, 100 );
+                controls.update();
+
+				// skybox
+
+				const r = 'static/textures/cube/Bridge2/';
+				const urls = [ r + 'posx.jpg', r + 'negx.jpg',
+							 r + 'posy.jpg', r + 'negy.jpg',
+							 r + 'posz.jpg', r + 'negz.jpg' ];
+
+				const textureCube = new THREE.CubeTextureLoader().load( urls );
+
+				scene.background = textureCube;
+
+				// adding Monkeys
+				
+				
+				const loader2 = new THREE.BufferGeometryLoader();
+				loader2.load( 'static/models/json/suzanne_buffergeometry.json', function ( geometry ) {
+
+					geometry.computeVertexNormals();
+
+					const material = new THREE.MeshPhongMaterial( {
+						specular: 0xffffff,
+						envMap: textureCube,
+						shininess: 50,
+						reflectivity: 1.0,
+						flatShading: true
+					} );
+
+					const monkeys = 20;
+
+					for ( let i = 0; i < monkeys; i ++ ) {
+
+						const mesh = new THREE.Mesh( geometry, material );
+
+						mesh.position.z = Math.cos( i / monkeys * Math.PI * 2 ) * 400;
+						mesh.position.y = Math.sin( i / monkeys * Math.PI * 3 ) * 20;
+						mesh.position.x = Math.sin( i / monkeys * Math.PI * 2 ) * 400;
+
+						mesh.rotation.y = i / monkeys * Math.PI * 2;
+
+						mesh.scale.setScalar( 30 );
+
+						scene.add( mesh );
+
+					}
+
+				} );
+
+				// add balls
+
+				const geometry = new THREE.SphereGeometry( 1, 20, 20 );
+
+				for ( let i = 0; i < 20; i ++ ) {
+
+					const ballmaterial = new THREE.MeshPhongMaterial( {
+						color: 0xffffff * Math.random(),
+						shininess: 0.5,
+						specular: 0xffffff,
+						envMap: textureCube } );
+
+					const mesh = new THREE.Mesh( geometry, ballmaterial );
+
+					mesh.position.x = ( Math.random() - 0.5 ) * 200;
+					mesh.position.y = Math.random() * 50;
+					mesh.position.z = ( Math.random() - 0.5 ) * 200;
+					mesh.scale.multiplyScalar( 10 );
+					scene.add( mesh );
+
+				}
+
+				// lights
+
+				scene.add( new THREE.AmbientLight( 0x222222 ) );
+
+				const directionalLight1 = new THREE.DirectionalLight( 0xffffff, 2 );
+				directionalLight1.position.set( 2, 1.2, 10 ).normalize();
+				scene.add( directionalLight1 );
+
+				const directionalLight2 = new THREE.DirectionalLight( 0xffffff, 1 );
+				directionalLight2.position.set( - 2, 1.2, - 10 ).normalize();
+				scene.add( directionalLight2 );
+
+                effectController = {
+
+					enabled: true,
+					aperture: 0.0208, // 0.0045
+					focalLength: 8.21, // 24.9
+					focusDistance: 0.31, // 0.31
+					imgDistance: 0.1,
+					CoCPerPixel: 2.335, // 2.3
+					minCoC: 2.0,
+					maxCoC: 7.8, // 10.4
+					depthDiffClip: 14.06, // 14
+					gaussianScale: 2.0
+
+
+				};
+                init_postprocessing();
+
+                // Create Stats Monitoring Panel
+                stats = new Stats();
+                stats.showPanel( 0 ); // 0: fps, 1: ms, 2: mb, 3+: custom
+                document.body.appendChild( stats.dom );
+
+				gui = new GUI();
+
+                function postprocessChanger(){
+                    
+					for ( const e in effectController ) {
+
+                        if ( e in postprocessing.horizontal_coc_uniforms ) {
+
+                            postprocessing.horizontal_coc_uniforms[ e ].value = effectController[ e ];
+
+                        }
+                        
+                        if ( e in postprocessing.vertical_coc_uniforms ) {
+
+                            postprocessing.vertical_coc_uniforms[ e ].value = effectController[ e ];
+
+                        }
+
+						if( e in postprocessing.depth_uniforms){
+							postprocessing.depth_uniforms[ e ].value = effectController[ e ];
+						}
+
+						if(e in postprocessing.signed_coc_uniforms){
+							postprocessing.signed_coc_uniforms[ e ].value = effectController[ e ];
+						}
+					
+                    }
+
+					if('minCoC' in postprocessing.vertical_coc_uniforms){
+						if(postprocessing.vertical_coc_uniforms['minCoC'] < postprocessing.vertical_coc_uniforms['maxCoC']){
+							postprocessing.vertical_coc_uniforms['maxCoC'] += 0.01;
+							effectController['maxCoC'] += 0.01;
+							postprocessing.horizontal_coc_uniforms['maxCoC'] += 0.01;
+						}
+
+					}
+
+					// compute a scaling factor for computing the CoC Radius
+					postprocessing.signed_coc_uniforms[ 'scale' ].value = Math.max(window.innerWidth, window.innerWidth) * 0.5 / 
+					Math.tan(camera.getEffectiveFOV() * 2.0 * Math.PI / 180.0 * 0.5) * effectController['aperture'] * 0.5 / 
+						(effectController['focusDistance'] *  effectController['maxCoC'] );
+
+                    postprocessing.enabled = effectController.enabled;
+                    // postprocessing.bokeh_uniforms[ 'znear' ].value = camera.near;
+                    // postprocessing.bokeh_uniforms[ 'zfar' ].value = camera.far;
+                    // camera.near = effectController.mNear;
+                    // camera.far = effectController.mFar;
+                    camera.setFocalLength( effectController.focalLength );
+
+                }
+
+				gui.add( effectController, 'enabled' ).onChange( postprocessChanger );
+				gui.add( effectController, 'aperture' ).min(0.0001).max(0.5).step(0.0001).onChange( postprocessChanger );
+				gui.add( effectController, 'focalLength' ).min(0.01).max(70.0).step(0.01).onChange( postprocessChanger );
+				gui.add( effectController, 'focusDistance' ).min(0.0).max(5.0).step(0.01).onChange( postprocessChanger );
+				gui.add( effectController, 'CoCPerPixel' ).min(0.001).max(5.0).step(0.001).onChange( postprocessChanger );
+                gui.add( effectController, 'maxCoC' ).min(0.1).max(40.0).step(0.01).onChange( postprocessChanger );
+				gui.add( effectController, 'depthDiffClip' ).min(0.1).max(50.0).step(0.01).onChange( postprocessChanger );
+
+
+                postprocessChanger();
+
+            }
+
+            init();
+            
+            function init_postprocessing(){
+				postprocessing.scene = new THREE.Scene();
+				postprocessing.camera = new THREE.OrthographicCamera( window.innerWidth / - 2, window.innerWidth / 2, window.innerHeight / 2, window.innerHeight / - 2, - 10000, 10000 );
+				postprocessing.camera.position.z = 100;
+				postprocessing.scene.add( postprocessing.camera );
+                
+				postprocessing.horizontal_scene = new THREE.Scene();
+				postprocessing.horizontal_scene.add( postprocessing.camera );
+
+                // Define DepthShader
+                const depthShader = CoCDepthShader;
+                postprocessing.depth_uniforms = THREE.UniformsUtils.clone( depthShader.uniforms );
+				postprocessing.depth_uniforms[ 'mNear' ].value = camera.near;
+				postprocessing.depth_uniforms[ 'mFar' ].value = camera.far;
+
+				var materialDepth = new THREE.ShaderMaterial( {
+					uniforms: postprocessing.depth_uniforms,
+					vertexShader: depthShader.vertexShader,
+					fragmentShader: depthShader.fragmentShader
+				} );
+                postprocessing.materialDepth = materialDepth; 
+
+                
+                // Define Horizontal Blurring
+				const pars = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBFormat };
+				postprocessing.rtTextureDepth = new THREE.WebGLRenderTarget( window.innerWidth, window.innerHeight, pars );
+				
+				postprocessing.rtTextureSignedCoC = new THREE.WebGLRenderTarget( window.innerWidth, window.innerHeight, pars );
+				postprocessing.rtHorizontalTextureColor = new THREE.WebGLRenderTarget( window.innerWidth, window.innerHeight, pars );
+				// postprocessing.rtHorizontalTextureColor.depthBuffer = true;
+				// postprocessing.rtHorizontalTextureColor.depthTexture = new THREE.DepthTexture();
+				postprocessing.rtVerticalTextureColor = new THREE.WebGLRenderTarget( window.innerWidth, window.innerHeight, pars );
+
+
+                // Define SignedCoCShader
+                const signedCoCShader = CoCSignCoCShader;
+                postprocessing.signed_coc_uniforms = THREE.UniformsUtils.clone( signedCoCShader.uniforms );
+				postprocessing.signed_coc_uniforms[ 'tDepth' ].value = postprocessing.rtTextureDepth.texture;
+				postprocessing.signed_coc_uniforms[ 'mNear' ].value = camera.near;
+				postprocessing.signed_coc_uniforms[ 'mFar' ].value = camera.far;
+				postprocessing.signed_coc_uniforms[ 'scale' ].value = Math.max(window.innerWidth, window.innerWidth) * 0.5 / 
+					Math.tan(camera.getEffectiveFOV() * 2.0 * Math.PI / 180.0 * 0.5) * effectController['aperture'] * 0.5 / 
+						(effectController['focusDistance'] *  effectController['maxCoC'] );
+
+				var materialSignedCoC = new THREE.ShaderMaterial( {
+					uniforms: postprocessing.signed_coc_uniforms,
+					vertexShader: signedCoCShader.vertexShader,
+					fragmentShader: signedCoCShader.fragmentShader
+				} );
+                postprocessing.materialSignedCoC = materialSignedCoC;
+
+                const coc_shader =  CoCBlurShader;
+                postprocessing.horizontal_coc_uniforms = THREE.UniformsUtils.clone( coc_shader.uniforms );
+
+				postprocessing.horizontal_coc_uniforms[ 'windowsWidth' ].value = window.innerWidth;
+				postprocessing.horizontal_coc_uniforms[ 'windowsHeight' ].value = window.innerHeight;
+                postprocessing.horizontal_coc_uniforms[ 'horizontalBlur' ].value = true;
+				postprocessing.horizontal_coc_uniforms[ 'mNear' ].value = camera.near;
+				postprocessing.horizontal_coc_uniforms[ 'mFar' ].value = camera.far;
+				postprocessing.horizontal_coc_uniforms[ 'tDepth' ].value = postprocessing.rtTextureDepth.texture;
+				postprocessing.horizontal_coc_uniforms[ 'tColor' ].value = postprocessing.rtHorizontalTextureColor.texture;
+				postprocessing.horizontal_coc_uniforms[ 'tSignedCoC' ].value = postprocessing.rtTextureSignedCoC.texture;
+                
+				postprocessing.materialHorizontalCoCBlur = new THREE.ShaderMaterial( {
+
+                    uniforms: postprocessing.horizontal_coc_uniforms,
+                    vertexShader: coc_shader.vertexShader,
+                    fragmentShader: coc_shader.fragmentShader,
+
+                } );
+
+
+                const vertical_coc_shader =  CoCBlurShader;
+                postprocessing.vertical_coc_uniforms = THREE.UniformsUtils.clone( vertical_coc_shader.uniforms );
+
+				postprocessing.vertical_coc_uniforms[ 'windowsWidth' ].value = window.innerWidth;
+				postprocessing.vertical_coc_uniforms[ 'windowsHeight' ].value = window.innerHeight;
+                postprocessing.vertical_coc_uniforms[ 'horizontalBlur' ].value = false;
+				postprocessing.vertical_coc_uniforms[ 'mNear' ].value = camera.near;
+				postprocessing.vertical_coc_uniforms[ 'mFar' ].value = camera.far;
+				// postprocessing.vertical_coc_uniforms[ 'zNear' ].value = camera.near;
+				// postprocessing.vertical_coc_uniforms[ 'zFar' ].value = camera.far;
+				postprocessing.vertical_coc_uniforms[ 'tDepth' ].value = postprocessing.rtTextureDepth.texture;
+				postprocessing.vertical_coc_uniforms[ 'tColor' ].value = postprocessing.rtVerticalTextureColor.texture;
+				postprocessing.vertical_coc_uniforms[ 'tSignedCoC' ].value = postprocessing.rtTextureSignedCoC.texture;
+                
+				postprocessing.materialVerticalCoCBlur = new THREE.ShaderMaterial( {
+
+                    uniforms: postprocessing.vertical_coc_uniforms,
+                    vertexShader: vertical_coc_shader.vertexShader,
+                    fragmentShader: vertical_coc_shader.fragmentShader,
+
+                } );
+
+
+				postprocessing.horizontal_quad = new THREE.Mesh( new THREE.PlaneGeometry( window.innerWidth, window.innerHeight ), postprocessing.materialHorizontalCoCBlur );
+                postprocessing.horizontal_quad.position.z = - 500;
+                postprocessing.horizontal_scene.add(postprocessing.horizontal_quad);
+
+				postprocessing.quad = new THREE.Mesh( new THREE.PlaneGeometry( window.innerWidth, window.innerHeight ), postprocessing.materialVerticalCoCBlur );
+				postprocessing.quad.position.z = - 500;
+				postprocessing.scene.add( postprocessing.quad );
+
+                
+            }
+
+            
+            function animate() {
+	            stats.begin();
+                requestAnimationFrame( animate );
+                controls.update();
+                renderer.clear();
+
+                if(postprocessing.enabled){
+                    // render scene into texture
+
+                    renderer.setRenderTarget( postprocessing.rtHorizontalTextureColor );
+                    // renderer.setRenderTarget( postprocessing.rtVerticalTextureColor );
+                    renderer.clear();
+                    renderer.render( scene, camera );
+
+                    // render depth into texture
+                    scene.overrideMaterial = postprocessing.materialDepth;
+                    renderer.setRenderTarget( postprocessing.rtTextureDepth );
+                    // renderer.setRenderTarget( null );
+                    renderer.clear();
+                    renderer.render( scene, camera );
+
+                    // render SignedCoC into texture
+                    scene.overrideMaterial = postprocessing.materialSignedCoC;
+                    renderer.setRenderTarget( postprocessing.rtTextureSignedCoC );
+                    // renderer.setRenderTarget( null );
+                    renderer.clear();
+                    renderer.render( scene, camera );
+
+
+                    // render horizontal blur into texture
+                    // scene.overrideMaterial = postprocessing.materialHorizontalSWAPBlur;
+                    scene.overrideMaterial = null;
+                    renderer.setRenderTarget( postprocessing.rtVerticalTextureColor );
+                    // renderer.setRenderTarget( null );
+                    renderer.clear();
+                    renderer.render( postprocessing.horizontal_scene, postprocessing.camera );
+
+                    // scene.overrideMaterial = postprocessing.materialSWAPBlur;
+                    // renderer.setRenderTarget( null );
+                    // renderer.clear();
+                    // renderer.render( scene, camera );
+                    
+                    scene.overrideMaterial = null;
+                    renderer.setRenderTarget( null );
+                    renderer.clear();
+                    renderer.render( postprocessing.scene, postprocessing.camera );
+
+				} else {
+
+					scene.overrideMaterial = null;
+
+					renderer.setRenderTarget( null );
+					renderer.clear();
+					renderer.render( scene, camera );
+
+				}
+	            stats.end();
+            }
+            animate();
+		</script>
+	</body>
+</html>
